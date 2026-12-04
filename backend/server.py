@@ -112,7 +112,7 @@ async def scrape_trains_with_playwright(from_code: str, to_code: str, date_iso: 
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
+            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
         )
         context = await browser.new_context(
             user_agent=(
