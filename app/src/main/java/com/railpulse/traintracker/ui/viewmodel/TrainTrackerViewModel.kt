@@ -11,6 +11,7 @@ import com.railpulse.traintracker.data.model.StationCatalog
 import com.railpulse.traintracker.data.model.TrackedRoute
 import com.railpulse.traintracker.data.model.TrainAvailability
 import com.railpulse.traintracker.data.model.TrainClass
+import com.railpulse.traintracker.data.provider.CustomBackendProvider
 import com.railpulse.traintracker.data.provider.DemoTrainProvider
 import com.railpulse.traintracker.data.provider.FetchResult
 import com.railpulse.traintracker.data.provider.RapidApiIrctcProvider
@@ -116,10 +117,15 @@ class TrainTrackerViewModel(application: Application) : AndroidViewModel(applica
             val provider = when (activeSettings.dataSourceMode) {
                 DataSourceMode.DEMO -> DemoTrainProvider()
                 DataSourceMode.RAPID_API -> RapidApiIrctcProvider { repo.getSettings().rapidApiKey }
+                DataSourceMode.CUSTOM_BACKEND -> CustomBackendProvider { repo.getSettings().customBackendUrl }
             }
             val engine = RecommendationEngine(provider)
 
-            val windowDays = if (activeSettings.dataSourceMode == DataSourceMode.RAPID_API) 1 else 3
+            val windowDays = when (activeSettings.dataSourceMode) {
+                DataSourceMode.DEMO -> 3
+                DataSourceMode.CUSTOM_BACKEND -> 2
+                DataSourceMode.RAPID_API -> 1
+            }
             when (val res = engine.searchWithRecommendations(
                 fromCode = state.fromStation.code,
                 toCode = state.toStation.code,
@@ -221,11 +227,15 @@ class TrainTrackerViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    fun updateDataSource(mode: DataSourceMode, rapidApiKey: String) {
+    fun updateDataSource(mode: DataSourceMode, rapidApiKey: String, customBackendUrl: String) {
         haptics.perform(HapticEvent.ROUTE_SAVED, settings.value.hapticsEnabled)
         viewModelScope.launch {
             repo.updateSettings {
-                it.copy(dataSourceMode = mode, rapidApiKey = rapidApiKey.trim())
+                it.copy(
+                    dataSourceMode = mode,
+                    rapidApiKey = rapidApiKey.trim(),
+                    customBackendUrl = customBackendUrl.trim()
+                )
             }
             searchTrains(triggerHaptic = false)
         }

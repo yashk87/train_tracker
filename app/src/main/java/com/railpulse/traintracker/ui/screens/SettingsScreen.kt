@@ -44,13 +44,14 @@ import java.util.Locale
 fun SettingsScreen(
     settings: AppSettings,
     onToggleHaptics: (Boolean) -> Unit,
-    onUpdateDataSource: (DataSourceMode, String) -> Unit,
+    onUpdateDataSource: (DataSourceMode, String, String) -> Unit,
     onUpdateNotificationTime: (Int, Int) -> Unit,
     onSendTestNotification: () -> Unit
 ) {
     var showTimePicker by remember { mutableStateOf(false) }
     var selectedMode by remember(settings.dataSourceMode) { mutableStateOf(settings.dataSourceMode) }
     var apiKeyInput by remember(settings.rapidApiKey) { mutableStateOf(settings.rapidApiKey) }
+    var backendUrlInput by remember(settings.customBackendUrl) { mutableStateOf(settings.customBackendUrl) }
 
     val formattedTime = remember(settings.dailyNotificationHour, settings.dailyNotificationMinute) {
         String.format(
@@ -181,6 +182,31 @@ fun SettingsScreen(
                         }
                     }
 
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = selectedMode == DataSourceMode.CUSTOM_BACKEND,
+                            onClick = { selectedMode = DataSourceMode.CUSTOM_BACKEND }
+                        )
+                        Column {
+                            Text("Self-Hosted Playwright Backend (100% Free)", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Connects to your free FastAPI + Playwright server",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (selectedMode == DataSourceMode.CUSTOM_BACKEND) {
+                        OutlinedTextField(
+                            value = backendUrlInput,
+                            onValueChange = { backendUrlInput = it },
+                            label = { Text("Backend URL (e.g. http://192.168.1.5:8000)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     if (selectedMode == DataSourceMode.RAPID_API) {
                         OutlinedTextField(
                             value = apiKeyInput,
@@ -194,7 +220,7 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(4.dp))
                     Button(
-                        onClick = { onUpdateDataSource(selectedMode, apiKeyInput) },
+                        onClick = { onUpdateDataSource(selectedMode, apiKeyInput, backendUrlInput) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Save Data Source")

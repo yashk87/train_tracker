@@ -90,13 +90,15 @@ data class Station(
 
 enum class DataSourceMode {
     DEMO,
-    RAPID_API
+    RAPID_API,
+    CUSTOM_BACKEND
 }
 
 @Serializable
 data class AppSettings(
     val dataSourceMode: DataSourceMode = DataSourceMode.DEMO,
     val rapidApiKey: String = "",
+    val customBackendUrl: String = "",
     val dailyNotificationHour: Int = 8,
     val dailyNotificationMinute: Int = 0,
     val hapticsEnabled: Boolean = true

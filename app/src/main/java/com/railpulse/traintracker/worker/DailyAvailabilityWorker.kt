@@ -5,6 +5,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.railpulse.traintracker.data.model.AvailabilityStatus
 import com.railpulse.traintracker.data.model.DataSourceMode
+import com.railpulse.traintracker.data.provider.CustomBackendProvider
 import com.railpulse.traintracker.data.provider.DemoTrainProvider
 import com.railpulse.traintracker.data.provider.FetchResult
 import com.railpulse.traintracker.data.provider.RapidApiIrctcProvider
@@ -40,6 +41,7 @@ class DailyAvailabilityWorker(
         val provider = when (settings.dataSourceMode) {
             DataSourceMode.DEMO -> DemoTrainProvider()
             DataSourceMode.RAPID_API -> RapidApiIrctcProvider { repo.getSettings().rapidApiKey }
+            DataSourceMode.CUSTOM_BACKEND -> CustomBackendProvider { repo.getSettings().customBackendUrl }
         }
         val engine = RecommendationEngine(provider)
 
