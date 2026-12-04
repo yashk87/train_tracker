@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>RailPulse — Live Available &amp; RAC Train Tickets</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="rail-header">
+    <div class="shell header-top">
+      <div class="route-summary">
+        <div class="route-title" id="headerRoute">NDLS → CSMT</div>
+        <div class="route-sub" id="headerDateSub">Select route &amp; date</div>
+      </div>
+      <div class="header-actions">
+        <label class="mode-pill" title="Toggle Demo sample data vs Live Playwright">
+          <input type="checkbox" id="modeCheckbox" />
+          <span id="modeLabel">Live</span>
+        </label>
+        <button id="toggleSearchBtn" class="icon-btn" aria-label="Edit route">✎</button>
+      </div>
+    </div>
+
+    <div class="shell search-drawer" id="searchDrawer">
+      <div class="search-grid">
+        <div class="field">
+          <label for="fromInput">From</label>
+          <input id="fromInput" type="text" placeholder="Station code or name" autocomplete="off" />
+          <div id="fromDropdown" class="dropdown hidden"></div>
+        </div>
+
+        <button id="swapBtn" class="swap-btn" title="Swap stations" aria-label="Swap stations">⇅</button>
+
+        <div class="field">
+          <label for="toInput">To</label>
+          <input id="toInput" type="text" placeholder="Station code or name" autocomplete="off" />
+          <div id="toDropdown" class="dropdown hidden"></div>
+        </div>
+
+        <div class="field">
+          <label for="dateInput">Date</label>
+          <input id="dateInput" type="date" />
+        </div>
+
+        <button id="searchBtn" class="search-cta">Find Seats</button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="date-strip-wrap">
+    <div class="shell date-strip" id="dateStrip"></div>
+  </nav>
+
+  <section class="filter-bar-wrap">
+    <div class="shell filter-bar">
+      <div class="filter-search">
+        <span class="search-ico">🔍</span>
+        <input id="trainFilterInput" type="text" placeholder="Name / No." />
+        <span class="count-pill" id="trainCountPill">0</span>
+      </div>
+      <button id="availRacToggle" class="filter-pill active">Available &amp; RAC</button>
+      <select id="classSelect" class="filter-select" aria-label="Filter by class">
+        <option value="">All Classes</option>
+        <option value="SL">SL</option>
+        <option value="3E">3E</option>
+        <option value="3A">3A</option>
+        <option value="2A">2A</option>
+        <option value="1A">1A</option>
+        <option value="CC">CC</option>
+        <option value="EC">EC</option>
+        <option value="2S">2S</option>
+      </select>
+    </div>
+  </section>
+
+  <main class="shell main-content">
+    <div id="statusBanner" class="status-banner hidden"></div>
+
+    <section id="nearbyDatesBox" class="nearby-card hidden">
+      <div class="nearby-header">
+        <div>
+          <div class="nearby-title">Nearby Dates with Available / RAC Seats</div>
+          <div class="nearby-sub">Tap any date to load trains</div>
+        </div>
+      </div>
+      <div id="nearbyGrid" class="nearby-grid"></div>
+    </section>
+
+    <div id="trainsList" class="trains-list"></div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
