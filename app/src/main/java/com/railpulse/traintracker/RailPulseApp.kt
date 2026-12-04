@@ -14,6 +14,7 @@ class RailPulseApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.railpulse.traintracker.data.model.StationCatalog.init(this)
         NotificationHelper.ensureChannel(this)
         appScope.launch {
             val settings = TrackerPreferencesRepository(this@RailPulseApp).getSettings()

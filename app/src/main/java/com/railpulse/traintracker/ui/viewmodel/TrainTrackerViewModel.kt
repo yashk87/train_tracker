@@ -119,10 +119,12 @@ class TrainTrackerViewModel(application: Application) : AndroidViewModel(applica
             }
             val engine = RecommendationEngine(provider)
 
+            val windowDays = if (activeSettings.dataSourceMode == DataSourceMode.RAPID_API) 1 else 3
             when (val res = engine.searchWithRecommendations(
                 fromCode = state.fromStation.code,
                 toCode = state.toStation.code,
-                desiredDate = state.desiredDate
+                desiredDate = state.desiredDate,
+                windowDays = windowDays
             )) {
                 is FetchResult.Success -> {
                     val bundle = res.data
