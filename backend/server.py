@@ -105,7 +105,7 @@ def generate_demo_trains(from_code: str, to_code: str, date_iso: str) -> list[di
     return trains
 
 
-async def scrape_trains_with_playwright(from_code: str, to_code: str, date_iso: str) -> list[dict[str, Any]]:
+async def scrape_trains_with_playwright(from_code: str, to_code: str, date_iso: str) -> tuple[list[dict[str, Any]], str]:
     yyyy, mm, dd = date_iso.split("-")
     url = f"https://www.confirmtkt.com/rbooking-d/trains/from/{from_code}/to/{to_code}/{dd}-{mm}-{yyyy}"
 
@@ -123,7 +123,13 @@ async def scrape_trains_with_playwright(from_code: str, to_code: str, date_iso: 
         page = await context.new_page()
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
-            await page.wait_for_timeout(3_500)
+            try:
+                await page.wait_for_function(
+                    "() => /\\b\\d{5}\\b/.test(document.body.innerText || '')",
+                    timeout=12_000,
+                )
+            except Exception:
+                pass
 
             body_text = await page.inner_text("body")
             lower_body = body_text.lower()
@@ -131,6 +137,11 @@ async def scrape_trains_with_playwright(from_code: str, to_code: str, date_iso: 
                 raise HTTPException(
                     status_code=503,
                     detail="Target site requested CAPTCHA verification. Try again later or use Demo Mode.",
+                )
+            if "access denied" in lower_body or "attention required" in lower_body:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Target site blocked the cloud server IP. Run locally on your PC or use Demo Mode.",
                 )
 
             trains_data = []
@@ -192,7 +203,11 @@ async def scrape_trains_with_playwright(from_code: str, to_code: str, date_iso: 
                     "classes": classes,
                 })
 
-            return trains_data
+            if not trains_data:
+                title = await page.title()
+                snippet = " ".join(body_text.split())[:180]
+                return [], f"title='{title}' url='{page.url}' body='{snippet}'"
+            return trains_data, ""
         finally:
             await browser.close()
 
@@ -208,11 +223,17 @@ async def fetch_trains_cached(from_code: str, to_code: str, date_iso: str, mode:
     if mode == "demo":
         trains = generate_demo_trains(from_code, to_code, date_iso)
     else:
-        trains = await scrape_trains_with_playwright(from_code, to_code, date_iso)
+        days_ahead = (dt_date.fromisoformat(date_iso) - dt_date.today()).days
+        if days_ahead > 60:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Indian Railways bookings open 60 days in advance ({date_iso} is {days_ahead} days ahead). Pick a date within the next 60 days.",
+            )
+        trains, debug_info = await scrape_trains_with_playwright(from_code, to_code, date_iso)
         if not trains:
             raise HTTPException(
                 status_code=404,
-                detail=f"No trains parsed for {from_code} -> {to_code} on {date_iso}.",
+                detail=f"No trains found for {from_code} -> {to_code} on {date_iso}. Page info: {debug_info}",
             )
 
     _CACHE[key] = (now + CACHE_TTL_SECONDS, {"trains": trains})
