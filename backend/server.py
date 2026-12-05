@@ -1,26 +1,25 @@
 import json
-import os
 import re
 import time
-from datetime import date as dt_date, timedelta
+from datetime import date as dt_date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from playwright.async_api import async_playwright
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 STATIONS_FILE = BASE_DIR / "stations.json"
 
-app = FastAPI(title="RailPulse Web", version="2.0.0")
+app = FastAPI(title="RailPulse Web", version="3.0.0")
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _CACHE: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
-CACHE_TTL_SECONDS = 15 * 60
+CACHE_TTL_SECONDS = 5 * 60
 
 
 def load_stations() -> list[dict[str, str]]:
@@ -48,6 +47,30 @@ def parse_status_text(raw_text: str) -> tuple[str, str, int]:
     if "WL" in upper or "REGRET" in upper:
         return "WAITLIST", (f"WL-{count}" if count > 0 else text), 0
     return "NOT_AVAILABLE", (text or "N/A"), 0
+
+
+def format_cache_age(cache_time_iso: str | None) -> str:
+    if not cache_time_iso:
+        return ""
+    try:
+        dt = datetime.fromisoformat(cache_time_iso.split(".")[0])
+        diff_mins = max(0, int((datetime.now() - dt).total_seconds() // 60))
+        if diff_mins < 60:
+            return f"{diff_mins}m ago"
+        diff_hrs = diff_mins // 60
+        if diff_hrs < 24:
+            return f"{diff_hrs}h ago"
+        return f"{diff_hrs // 24}d ago"
+    except Exception:
+        return ""
+
+
+def format_duration(duration_val: Any) -> str:
+    if isinstance(duration_val, int):
+        return f"{duration_val // 60}h {duration_val % 60}m"
+    if isinstance(duration_val, str) and duration_val.strip():
+        return duration_val.strip()
+    return "--"
 
 
 def generate_demo_trains(from_code: str, to_code: str, date_iso: str) -> list[dict[str, Any]]:
@@ -89,6 +112,7 @@ def generate_demo_trains(from_code: str, to_code: str, date_iso: str) -> list[di
                 "rawStatusText": raw,
                 "vacantCount": vacant,
                 "fareInr": fare,
+                "updatedAgo": "Demo",
             })
         trains.append({
             "trainNumber": num,
@@ -105,114 +129,90 @@ def generate_demo_trains(from_code: str, to_code: str, date_iso: str) -> list[di
     return trains
 
 
-async def scrape_trains_with_playwright(from_code: str, to_code: str, date_iso: str) -> tuple[list[dict[str, Any]], str]:
+async def fetch_live_trains_api(from_code: str, to_code: str, date_iso: str) -> list[dict[str, Any]]:
     yyyy, mm, dd = date_iso.split("-")
-    url = f"https://www.confirmtkt.com/rbooking-d/trains/from/{from_code}/to/{to_code}/{dd}-{mm}-{yyyy}"
+    url = "https://cttrainsapi.confirmtkt.com/api/v1/trains/search"
+    params = {
+        "sourceStationCode": from_code,
+        "destinationStationCode": to_code,
+        "addAvailabilityCache": "true",
+        "excludeMultiTicketAlternates": "false",
+        "excludeBoostAlternates": "false",
+        "sortBy": "DEFAULT",
+        "dateOfJourney": f"{dd}-{mm}-{yyyy}",
+        "enableNearby": "true",
+        "showPredictionGlobal": "true",
+    }
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Origin": "https://www.confirmtkt.com",
+        "Referer": "https://www.confirmtkt.com/",
+        "Accept": "application/json",
+    }
 
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.get(url, params=params, headers=headers)
+
+    if resp.status_code != 200:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Upstream train API returned HTTP {resp.status_code}.",
         )
-        context = await browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            )
-        )
-        page = await context.new_page()
-        try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
-            try:
-                await page.wait_for_function(
-                    "() => /\\b\\d{5}\\b/.test(document.body.innerText || '')",
-                    timeout=12_000,
-                )
-            except Exception:
-                pass
 
-            body_text = await page.inner_text("body")
-            lower_body = body_text.lower()
-            if "captcha" in lower_body or "verify you are human" in lower_body:
-                raise HTTPException(
-                    status_code=503,
-                    detail="Target site requested CAPTCHA verification. Try again later or use Demo Mode.",
-                )
-            if "access denied" in lower_body or "attention required" in lower_body:
-                raise HTTPException(
-                    status_code=503,
-                    detail="Target site blocked the cloud server IP. Run locally on your PC or use Demo Mode.",
-                )
+    payload = resp.json()
+    data = payload.get("data") or {}
+    err_msg = data.get("errorMessage")
+    train_list = data.get("trainList") or []
 
-            trains_data = []
-            # Split body text into per-train blocks starting with a 5-digit train number
-            train_blocks = re.split(r"(?=(?:^|\n)\d{5}[^\d\n])", body_text)
-            for block in train_blocks:
-                block = block.strip()
-                header_match = re.match(r"^(\d{5})\s*([^\n]+)", block)
-                if not header_match:
-                    continue
+    if not train_list and err_msg:
+        raise HTTPException(status_code=404, detail=str(err_msg))
 
-                train_number = header_match.group(1)
-                train_name = header_match.group(2).strip()
+    parsed_trains: list[dict[str, Any]] = []
+    for item in train_list:
+        avl_cache = item.get("availabilityCache") or {}
+        ordered_codes = item.get("avlClassesSorted") or item.get("avlClasses") or list(avl_cache.keys())
+        classes: list[dict[str, Any]] = []
 
-                times = re.findall(r"\b(\d{2}:\d{2})\b", block)
-                dep_time = times[0] if len(times) >= 1 else "--:--"
-                arr_time = times[1] if len(times) >= 2 else "--:--"
+        for cls_code in ordered_codes:
+            info = avl_cache.get(cls_code)
+            if not isinstance(info, dict):
+                continue
+            raw_avail = str(info.get("availabilityDisplayName") or info.get("availability") or "N/A")
+            status, raw_status, vacant = parse_status_text(raw_avail)
+            fare_raw = info.get("fare", 0)
+            fare = int(float(fare_raw)) if str(fare_raw).replace(".", "", 1).isdigit() else 0
+            classes.append({
+                "trainClass": str(cls_code).upper(),
+                "status": status,
+                "rawStatusText": raw_status,
+                "vacantCount": vacant,
+                "fareInr": fare,
+                "updatedAgo": format_cache_age(info.get("cacheTime")),
+            })
 
-                dur_match = re.search(r"\b(\d{1,2}h\s*\d{1,2}m?)\b", block, re.IGNORECASE)
-                duration = dur_match.group(1) if dur_match else "--"
+        parsed_trains.append({
+            "trainNumber": str(item.get("trainNumber", "")),
+            "trainName": str(item.get("trainName", "Express")),
+            "trainType": str(item.get("trainType", "Express")),
+            "fromStation": str(item.get("fromStnCode", from_code)),
+            "toStation": str(item.get("toStnCode", to_code)),
+            "departureTime": str(item.get("departureTime", "--:--")),
+            "arrivalTime": str(item.get("arrivalTime", "--:--")),
+            "duration": format_duration(item.get("duration")),
+            "travelDateIso": date_iso,
+            "classes": classes,
+        })
 
-                classes: list[dict[str, Any]] = []
-                # Match optional "X mins/hrs/days ago" before class code, fare, and status
-                cls_matches = re.finditer(
-                    r"(?:(\d+\s+(?:min|mins|hr|hrs|day|days)\s+ago)\s*\n\s*)?(SL|3E|3A|2A|1A|CC|EC|2S)(?:\s*Tatkal)?\s*\n\s*₹\s*([\d,]+)\s*\n\s*([^\n]+)",
-                    block,
-                    re.IGNORECASE,
-                )
-                seen_classes: set[str] = set()
-                for m in cls_matches:
-                    updated_ago = (m.group(1) or "").strip()
-                    cls_code = m.group(2).upper()
-                    is_tatkal = "tatkal" in m.group(0).lower()
-                    if is_tatkal and cls_code in seen_classes:
-                        continue
-                    seen_classes.add(cls_code)
-                    fare = int(m.group(3).replace(",", ""))
-                    status_line = m.group(4).strip()
-                    status, raw_status, vacant = parse_status_text(status_line)
-                    classes.append({
-                        "trainClass": cls_code,
-                        "status": status,
-                        "rawStatusText": raw_status if not is_tatkal else f"{raw_status} (TQ)",
-                        "vacantCount": vacant,
-                        "fareInr": fare,
-                        "updatedAgo": updated_ago,
-                    })
-
-                trains_data.append({
-                    "trainNumber": train_number,
-                    "trainName": train_name[:60],
-                    "trainType": "Express",
-                    "fromStation": from_code,
-                    "toStation": to_code,
-                    "departureTime": dep_time,
-                    "arrivalTime": arr_time,
-                    "duration": duration,
-                    "travelDateIso": date_iso,
-                    "classes": classes,
-                })
-
-            if not trains_data:
-                title = await page.title()
-                snippet = " ".join(body_text.split())[:180]
-                return [], f"title='{title}' url='{page.url}' body='{snippet}'"
-            return trains_data, ""
-        finally:
-            await browser.close()
+    return parsed_trains
 
 
-async def fetch_trains_cached(from_code: str, to_code: str, date_iso: str, mode: str, force_fresh: bool = False) -> list[dict[str, Any]]:
+async def fetch_trains_cached(
+    from_code: str,
+    to_code: str,
+    date_iso: str,
+    mode: str,
+    force_fresh: bool = False,
+) -> list[dict[str, Any]]:
     key = (from_code, to_code, date_iso, mode)
     now = time.time()
     if not force_fresh:
@@ -227,13 +227,13 @@ async def fetch_trains_cached(from_code: str, to_code: str, date_iso: str, mode:
         if days_ahead > 60:
             raise HTTPException(
                 status_code=400,
-                detail=f"Indian Railways bookings open 60 days in advance ({date_iso} is {days_ahead} days ahead). Pick a date within the next 60 days.",
+                detail=f"Indian Railways bookings open 60 days in advance ({date_iso} is {days_ahead} days ahead).",
             )
-        trains, debug_info = await scrape_trains_with_playwright(from_code, to_code, date_iso)
+        trains = await fetch_live_trains_api(from_code, to_code, date_iso)
         if not trains:
             raise HTTPException(
                 status_code=404,
-                detail=f"No trains found for {from_code} -> {to_code} on {date_iso}. Page info: {debug_info}",
+                detail=f"No trains found for {from_code} -> {to_code} on {date_iso}.",
             )
 
     _CACHE[key] = (now + CACHE_TTL_SECONDS, {"trains": trains})
@@ -287,7 +287,6 @@ async def get_trains(
         raise HTTPException(status_code=400, detail="Origin and destination cannot be the same.")
 
     trains = await fetch_trains_cached(f, t, date, mode, force_fresh=(mode == "live"))
-    # Sort confirmed available seats first
     trains_sorted = sorted(
         trains,
         key=lambda tr: (
@@ -328,7 +327,7 @@ async def get_recommendations(
     recs = []
     for offset in [-2, -1, 1, 2]:
         cand = target + timedelta(days=offset)
-        if cand < today:
+        if cand < today or (cand - today).days > 60:
             continue
         try:
             trains = await fetch_trains_cached(f, t, cand.isoformat(), mode)
